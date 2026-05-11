@@ -1,0 +1,178 @@
+## /etc/audit/rules.d/soc-lab.rules
+## Production Auditd Ruleset — MITRE ATT&CK Mapped
+## Deploy: cp soc-lab.rules /etc/audit/rules.d/
+##         auditctl -R /etc/audit/rules.d/soc-lab.rules
+## Verify: auditctl -l | grep -c "key="
+##
+## WHY ORDER MATTERS: Rules are evaluated top-to-bottom.
+##                    High-volume EXCLUDES must come BEFORE includes
+##                    to prevent unnecessary event capture.
+
+## ============================================================
+## BUFFER AND RATE LIMITING
+## ============================================================
+-b 8192
+## WHY 8192: Default 64 overflows during ART simulation bursts.
+##           -ENOBUFS = silent event loss = detection gap.
+
+-f 1
+## WHY -f 1 (not -f 2): Failure mode 1 = log to syslog on error.
+##           -f 2 = kernel panic on audit failure = DoS risk in lab.
+
+--backlog_wait_time 60000
+## WHY 60ms: Prefer 60ms latency spike over dropping events entirely.
+
+## ============================================================
+## EXCLUDE HIGH-VOLUME NOISE FIRST
+## ============================================================
+-a always,exclude -F msgtype=CRYPTO_KEY_USER
+-a always,exclude -F msgtype=CRYPTO_SESSION
+## WHY: SSH crypto events = 100+ per connection. Zero detection value.
+
+-a never,exit -F arch=b64 -S getattr -F auid=-1
+-a never,exit -F arch=b64 -S getgetattr -F auid=-1
+## WHY auid=-1: Kernel thread events. Unattributed to any user session.
+
+## ============================================================
+## T1059 — COMMAND AND SCRIPTING INTERPRETER
+## Technique: Execution via shell/script
+## Log Source: Auditd EXECVE syscall
+## FP Rate:    Low (5-10/day on idle system)
+## Key:        exec_commands
+## ============================================================
+-a always,exit -F arch=b64 -S execve -F auid>=1000 -F auid!=4294967295 \
+   -k exec_commands
+-a always,exit -F arch=b32 -S execve -F auid>=1000 -F auid!=4294967295 \
+   -k exec_commands
+## WHY BOTH b32 AND b64: 32-bit syscalls on a 64-bit kernel bypass
+##           b64-only rules. This is an active evasion technique.
+## WHY auid>=1000: Captures real user login sessions (UID >= 1000
+##                  by convention for non-system users on Linux).
+## WHY auid!=4294967295: Excludes unset auid (4294967295 = -1 in
+##                        unsigned 32-bit = kernel threads/daemons).
+
+## ============================================================
+## T1003.008 — CREDENTIAL ACCESS VIA /etc/passwd AND /etc/shadow
+## Technique: Linux credential dumping from local files
+## Log Source: Auditd OPEN/READ syscall
+## FP Rate:    Very Low (<5/day)
+## Key:        identity_files
+## ============================================================
+-w /etc/passwd  -p wa -k identity_files
+-w /etc/shadow  -p wa -k identity_files
+-w /etc/group   -p wa -k identity_files
+-w /etc/gshadow -p wa -k identity_files
+## WHY -p wa: Watch for Write and Attribute change.
+##            Read access to shadow is caught via execve (cat, less).
+
+-w /etc/sudoers   -p wa -k privilege_files
+-w /etc/sudoers.d/ -p wa -k privilege_files
+## WHY sudoers: T1548.003 — modifying sudoers = instant root access.
+
+## ============================================================
+## T1547.006 — KERNEL MODULE LOAD (Rootkit Persistence)
+## Technique: Boot/Logon Autostart via Kernel Modules
+## Log Source: Auditd SYSCALL (init_module, finit_module)
+## FP Rate:    Very Low (<2/day — only legitimate driver installs)
+## Key:        kernel_module_load / kernel_module_unload
+## ============================================================
+-a always,exit -F arch=b64 -S init_module,finit_module \
+   -k kernel_module_load
+-a always,exit -F arch=b64 -S delete_module \
+   -k kernel_module_unload
+## WHY finit_module: Modern replacement for init_module. Most
+##                    contemporary insmod uses finit_module.
+##                    Both must be monitored.
+
+## ============================================================
+## T1543.002 — SYSTEMD SERVICE PERSISTENCE
+## Technique: Create or Modify System Process via systemd
+## Log Source: Auditd FILE WATCH
+## FP Rate:    Low
+## Key:        systemd_persistence
+## ============================================================
+-w /etc/systemd/system/         -p wa -k systemd_persistence
+-w /usr/lib/systemd/system/     -p wa -k systemd_persistence
+-w /run/systemd/                -p wa -k systemd_persistence
+-w /etc/init.d/                 -p wa -k init_persistence
+## WHY all three systemd paths: Service files can be placed in
+##           any of these locations depending on the distro and
+##           whether the service is persistent or runtime-only.
+
+## ============================================================
+## T1055 — PROCESS INJECTION VIA PTRACE
+## Technique: Process injection into running processes
+## Log Source: Auditd SYSCALL (ptrace)
+## FP Rate:    Very Low (gdb/strace rare in production)
+## Key:        process_injection
+## ============================================================
+-a always,exit -F arch=b64 -S ptrace -k process_injection
+## WHY: ptrace is the primary Linux injection primitive.
+##      Legitimate uses: gdb (debugger), strace (tracing).
+##      Both are extremely rare in production environments.
+##      An attacker using ptrace to inject into a privileged
+##      process is a critical indicator.
+
+## ============================================================
+## T1070 — INDICATOR REMOVAL (LOG TAMPERING)
+## Technique: File Deletion / Clear Linux Logs
+## Log Source: Auditd FILE WATCH
+## FP Rate:    Very Low
+## Key:        log_tampering / wazuh_log_tampering
+## ============================================================
+-w /var/log/                    -p wa -k log_tampering
+-w /var/ossec/logs/             -p wa -k wazuh_log_tampering
+## WHY monitor Wazuh logs specifically: An attacker targeting the
+##           detection stack itself will attempt to clear Wazuh
+##           alert logs. This catches the meta-attack.
+
+## ============================================================
+## T1562.001 — DISABLE SECURITY TOOLS
+## Technique: Impair Defenses — audit control execution
+## Log Source: Auditd EXECVE watch
+## FP Rate:    Very Low
+## Key:        tamper_audit
+## ============================================================
+-w /usr/sbin/auditctl   -p x -k tamper_audit
+-w /sbin/auditd         -p x -k tamper_audit
+-w /usr/sbin/auditd     -p x -k tamper_audit
+## WHY execution watch (-p x): If an attacker executes auditctl
+##           to disable rules or auditd to stop the daemon, this
+##           fires. The rule itself is audited by the daemon before
+##           the tampering takes effect.
+
+## ============================================================
+## T1040 — NETWORK SNIFFING (Promiscuous Mode)
+## Technique: Network capture for credential harvesting
+## Log Source: Auditd SYSCALL (setsockopt)
+## FP Rate:    Very Low
+## Key:        network_sniff
+## ============================================================
+-a always,exit -F arch=b64 -S setsockopt \
+   -F a1=1 -F a2=263 -k network_sniff
+## WHY these exact values:
+##   a1=1   = SOL_SOCKET (socket-level option)
+##   a2=263 = SO_PROMISC (promiscuous mode flag = 0x107)
+##   This exact syscall signature fires when ANY tool enables
+##   promiscuous mode: tcpdump, Wireshark, custom sniffers.
+
+## ============================================================
+## T1098.004 — SSH AUTHORIZED_KEYS MODIFICATION
+## Technique: Account Manipulation via SSH key injection
+## Log Source: Auditd FILE WATCH
+## FP Rate:    Low
+## Key:        ssh_key_persistence
+## ============================================================
+-w /root/.ssh/                  -p wa -k ssh_key_persistence
+## WHY root only here: /home/* SSH keys are caught by Wazuh FIM
+##           (syscheck) in linux-ossec.conf. Auditd covers root.
+##           Belt-and-suspenders for the highest-value account.
+
+## ============================================================
+## LOCK RULES
+## WHY -e 1 (not -e 2): In lab use -e 1 = enabled but mutable.
+##                        Allows iterative tuning without reboot.
+##      In production: -e 2 = immutable. Requires reboot to change.
+##                     Prevents attacker from disabling rules live.
+## ============================================================
+-e 1

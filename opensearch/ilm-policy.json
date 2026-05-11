@@ -1,0 +1,94 @@
+{
+  "policy": {
+    "description": "Wazuh alert ILM: hot 7d → warm 30d → cold 60d → delete 90d",
+    "default_state": "hot",
+    "states": [
+      {
+        "name": "hot",
+        "_comment": "WHY hot: Primary shard + replica, all segments open. Fast query, high cost.",
+        "actions": [
+          {
+            "rollover": {
+              "min_index_age": "1d",
+              "min_size": "5gb"
+            }
+          }
+        ],
+        "transitions": [
+          {
+            "state_name": "warm",
+            "conditions": {
+              "min_index_age": "7d"
+            }
+          }
+        ]
+      },
+      {
+        "name": "warm",
+        "_comment": "WHY warm: Force-merged to 1 segment + 0 replicas = ~60% storage reduction.",
+        "actions": [
+          {
+            "replica_count": {
+              "number_of_replicas": 0
+            }
+          },
+          {
+            "force_merge": {
+              "max_num_segments": 1
+            }
+          },
+          {
+            "index_priority": {
+              "priority": 50
+            }
+          },
+          {
+            "shrink": {
+              "num_new_shards": 1
+            }
+          }
+        ],
+        "transitions": [
+          {
+            "state_name": "cold",
+            "conditions": {
+              "min_index_age": "30d"
+            }
+          }
+        ]
+      },
+      {
+        "name": "cold",
+        "_comment": "WHY read_only: Prevents accidental modification of historical evidence.",
+        "actions": [
+          {
+            "read_only": {}
+          },
+          {
+            "index_priority": {
+              "priority": 10
+            }
+          }
+        ],
+        "transitions": [
+          {
+            "state_name": "delete",
+            "conditions": {
+              "min_index_age": "90d"
+            }
+          }
+        ]
+      },
+      {
+        "name": "delete",
+        "_comment": "WHY 90d: NIST 800-92 minimum. Adjust for PCI (1yr) or HIPAA (6yr).",
+        "actions": [
+          {
+            "delete": {}
+          }
+        ],
+        "transitions": []
+      }
+    ]
+  }
+}

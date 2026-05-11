@@ -1,0 +1,29 @@
+{
+  "_comment": "SOC Analyst role — read-only access to Wazuh alert indices",
+  "_comment_why": "Analysts should never modify or delete indices. Separate read vs write prevents accidental data loss and limits blast radius if analyst credentials are compromised.",
+  "cluster_permissions": [
+    "cluster_composite_ops_ro",
+    "cluster_monitor"
+  ],
+  "index_permissions": [
+    {
+      "index_patterns": ["wazuh-alerts-4.x-*"],
+      "allowed_actions": [
+        "read",
+        "indices:data/read/search",
+        "indices:data/read/msearch",
+        "indices:data/read/scroll",
+        "indices:data/read/scroll/clear",
+        "indices:admin/mappings/get",
+        "indices:monitor/stats",
+        "indices:monitor/settings/get"
+      ]
+    }
+  ],
+  "tenant_permissions": [
+    {
+      "tenant_patterns": ["soc_team"],
+      "allowed_actions": ["kibana_all_read"]
+    }
+  ]
+}

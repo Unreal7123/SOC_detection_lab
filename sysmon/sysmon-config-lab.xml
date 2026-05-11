@@ -1,0 +1,243 @@
+<Sysmon schemaversion="4.90">
+  <!--
+    Wazuh Detection Lab — Sysmon v15+ Configuration
+    Base: SwiftOnSecurity sysmonconfig-export.xml
+    Customized for: SOC lab TTP simulation + production-grade FP reduction
+
+    DEPLOYMENT:
+      Sysmon64.exe -accepteula -i sysmon/sysmon-config-lab.xml
+    UPDATE:
+      Sysmon64.exe -c sysmon/sysmon-config-lab.xml
+    VERIFY:
+      Get-Service Sysmon64
+      Get-WinEvent -LogName "Microsoft-Windows-Sysmon/Operational" -MaxEvents 5
+  -->
+
+  <!-- WHY SHA256+IMPHASH:
+       SHA256 = cryptographic file identity
+       IMPHASH = import hash from PE table — catches renamed malware
+                 that SHA256 misses because the binary itself changed -->
+  <HashAlgorithms>SHA256,IMPHASH</HashAlgorithms>
+
+  <!-- WHY CheckRevocation: Catches stolen or expired code-signing certs.
+       Attackers purchase cheap certs or steal from legitimate vendors. -->
+  <CheckRevocation>True</CheckRevocation>
+
+  <EventFiltering>
+
+    <!-- ========================================================= -->
+    <!-- EVENT ID 1 — PROCESS CREATION                            -->
+    <!-- MITRE: T1059 (all), T1569, T1106, T1036, T1566          -->
+    <!-- WHY: Every process spawn = potential TTP entry point.    -->
+    <!-- FP Rate: Medium — use exclude rules aggressively         -->
+    <!-- ========================================================= -->
+    <RuleGroup name="ProcessCreate" groupRelation="or">
+      <ProcessCreate onmatch="exclude">
+
+        <!-- High-volume legitimate system noise — exclude FIRST -->
+        <Image condition="end with">MsMpEng.exe</Image>
+        <Image condition="end with">SearchIndexer.exe</Image>
+        <Image condition="end with">SearchProtocolHost.exe</Image>
+        <Image condition="end with">SearchFilterHost.exe</Image>
+        <Image condition="end with">SgrmBroker.exe</Image>
+        <Image condition="end with">WmiPrvSE.exe</Image>
+
+        <!-- svchost.exe from System32 only — renamed svchost caught via path -->
+        <Image condition="is">C:\Windows\System32\svchost.exe</Image>
+        <Image condition="is">C:\Windows\SysWOW64\svchost.exe</Image>
+
+        <!-- Chrome/Edge sub-process explosion -->
+        <ParentImage condition="end with">chrome.exe</ParentImage>
+        <ParentImage condition="end with">msedge.exe</ParentImage>
+        <!-- WHY: Browsers spawn dozens of renderer/GPU/utility processes.
+             EXCEPTION: Browser → powershell/cmd IS detected via rule 100005 -->
+
+        <!-- Developer tooling — adjust per environment -->
+        <ParentImage condition="end with">Code.exe</ParentImage>
+
+      </ProcessCreate>
+    </RuleGroup>
+
+    <!-- ========================================================= -->
+    <!-- EVENT ID 3 — NETWORK CONNECTION                          -->
+    <!-- MITRE: T1071 (C2), T1105 (download), T1090, T1219       -->
+    <!-- WHY: Outbound from unexpected processes = C2/download    -->
+    <!-- ========================================================= -->
+    <RuleGroup name="NetworkConnect" groupRelation="or">
+      <NetworkConnect onmatch="include">
+
+        <!-- LOLBINs making network connections — always suspicious -->
+        <Image condition="end with">powershell.exe</Image>
+        <Image condition="end with">pwsh.exe</Image>
+        <Image condition="end with">mshta.exe</Image>
+        <Image condition="end with">wscript.exe</Image>
+        <Image condition="end with">cscript.exe</Image>
+        <Image condition="end with">certutil.exe</Image>
+        <Image condition="end with">bitsadmin.exe</Image>
+        <Image condition="end with">regsvr32.exe</Image>
+        <Image condition="end with">rundll32.exe</Image>
+        <Image condition="end with">msiexec.exe</Image>
+
+        <!-- Office applications making direct network connections -->
+        <Image condition="end with">winword.exe</Image>
+        <Image condition="end with">excel.exe</Image>
+        <Image condition="end with">powerpnt.exe</Image>
+
+        <!-- Default C2 framework ports -->
+        <DestinationPort condition="is">4444</DestinationPort>
+        <DestinationPort condition="is">4445</DestinationPort>
+        <DestinationPort condition="is">1337</DestinationPort>
+        <DestinationPort condition="is">31337</DestinationPort>
+        <DestinationPort condition="is">50050</DestinationPort>
+
+      </NetworkConnect>
+    </RuleGroup>
+
+    <!-- ========================================================= -->
+    <!-- EVENT ID 7 — IMAGE LOAD (DLL Load)                      -->
+    <!-- MITRE: T1055 (injection), T1574 (DLL hijack)            -->
+    <!-- WHY: Reflective DLL injection leaves no disk artifact     -->
+    <!--      but shows in image load events                      -->
+    <!-- WARNING: Very high volume. Use targeted include only.    -->
+    <!-- ========================================================= -->
+    <RuleGroup name="ImageLoad" groupRelation="or">
+      <ImageLoad onmatch="include">
+        <!-- Unsigned DLLs loaded into signed processes -->
+        <Signed condition="is">false</Signed>
+        <!-- WHY: Legitimate Windows DLLs are signed. Unsigned = suspicious.
+             This will generate FPs from dev tools/unsigned apps — tune
+             by adding specific exclusions below as you find them. -->
+      </ImageLoad>
+    </RuleGroup>
+
+    <!-- ========================================================= -->
+    <!-- EVENT ID 8 — CREATE REMOTE THREAD                       -->
+    <!-- MITRE: T1055.001 (DLL injection), T1055.012 (hollow)    -->
+    <!-- WHY: #1 indicator of process injection. FP rate LOW.    -->
+    <!-- ========================================================= -->
+    <RuleGroup name="CreateRemoteThread" groupRelation="or">
+      <CreateRemoteThread onmatch="exclude">
+        <!-- Only exclude known-good injection (AV/EDR instruments processes) -->
+        <SourceImage condition="end with">MsMpEng.exe</SourceImage>
+        <SourceImage condition="end with">SentinelAgent.exe</SourceImage>
+        <!-- WHY: Default = capture ALL CreateRemoteThread except AV.
+             ~2-5 events/hour on clean endpoint. Any spike = investigate. -->
+      </CreateRemoteThread>
+    </RuleGroup>
+
+    <!-- ========================================================= -->
+    <!-- EVENT ID 10 — PROCESS ACCESS                            -->
+    <!-- MITRE: T1003.001 (LSASS dump)                          -->
+    <!-- WHY: Mimikatz reads LSASS. This catches it.            -->
+    <!-- ========================================================= -->
+    <RuleGroup name="ProcessAccess" groupRelation="or">
+      <ProcessAccess onmatch="include">
+        <TargetImage condition="end with">lsass.exe</TargetImage>
+        <!-- WHY: ANY process accessing LSASS memory is suspicious.
+             Add specific AV/EDR process exclusions here after
+             validating them with hash verification. -->
+      </ProcessAccess>
+    </RuleGroup>
+
+    <!-- ========================================================= -->
+    <!-- EVENT ID 11 — FILE CREATION                             -->
+    <!-- MITRE: T1105, T1486 (ransomware), T1036                 -->
+    <!-- ========================================================= -->
+    <RuleGroup name="FileCreate" groupRelation="or">
+      <FileCreate onmatch="include">
+
+        <!-- Executables/scripts in user-writable paths -->
+        <TargetFilename condition="contains">\AppData\Local\Temp\</TargetFilename>
+        <TargetFilename condition="contains">\AppData\Roaming\</TargetFilename>
+        <TargetFilename condition="contains">\Users\Public\</TargetFilename>
+
+        <!-- Script files anywhere -->
+        <TargetFilename condition="end with">.ps1</TargetFilename>
+        <TargetFilename condition="end with">.vbs</TargetFilename>
+        <TargetFilename condition="end with">.hta</TargetFilename>
+        <TargetFilename condition="end with">.wsf</TargetFilename>
+        <TargetFilename condition="end with">.bat</TargetFilename>
+
+        <!-- Ransomware extension monitoring -->
+        <TargetFilename condition="end with">.locked</TargetFilename>
+        <TargetFilename condition="end with">.encrypted</TargetFilename>
+        <TargetFilename condition="end with">.enc</TargetFilename>
+        <TargetFilename condition="end with">.crypted</TargetFilename>
+        <TargetFilename condition="end with">.crypt</TargetFilename>
+
+      </FileCreate>
+    </RuleGroup>
+
+    <!-- ========================================================= -->
+    <!-- EVENT ID 12/13 — REGISTRY CREATE/MODIFY                 -->
+    <!-- MITRE: T1547.001 (Run keys), T1112, T1562.001           -->
+    <!-- ========================================================= -->
+    <RuleGroup name="RegistryEvent" groupRelation="or">
+      <RegistryEvent onmatch="include">
+
+        <!-- Persistence via Run keys -->
+        <TargetObject condition="contains">\SOFTWARE\Microsoft\Windows\CurrentVersion\Run</TargetObject>
+        <TargetObject condition="contains">\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce</TargetObject>
+
+        <!-- COM hijacking paths -->
+        <TargetObject condition="contains">\SOFTWARE\Classes\CLSID</TargetObject>
+
+        <!-- Disable Windows Defender / security tools (T1562.001) -->
+        <TargetObject condition="contains">DisableAntiSpyware</TargetObject>
+        <TargetObject condition="contains">DisableRealtimeMonitoring</TargetObject>
+        <TargetObject condition="contains">DisableAntiVirus</TargetObject>
+
+        <!-- LSASS protection bypass -->
+        <TargetObject condition="contains">RunAsPPL</TargetObject>
+
+      </RegistryEvent>
+    </RuleGroup>
+
+    <!-- ========================================================= -->
+    <!-- EVENT ID 17/18 — NAMED PIPE                             -->
+    <!-- MITRE: T1021.002 (PsExec), T1055 (injection via pipe)  -->
+    <!-- ========================================================= -->
+    <RuleGroup name="PipeEvent" groupRelation="or">
+      <PipeEvent onmatch="include">
+        <PipeName condition="contains">PSEXESVC</PipeName>
+        <PipeName condition="contains">paexec</PipeName>
+        <PipeName condition="contains">remcom</PipeName>
+        <PipeName condition="contains">csexec</PipeName>
+        <!-- WHY: These pipe names are created by PsExec variants
+             used for lateral movement. Very low FP rate. -->
+      </PipeEvent>
+    </RuleGroup>
+
+    <!-- ========================================================= -->
+    <!-- EVENT ID 22 — DNS QUERY                                 -->
+    <!-- MITRE: T1071.004 (DNS C2), T1568 (DGA)                -->
+    <!-- ========================================================= -->
+    <RuleGroup name="DnsQuery" groupRelation="or">
+      <DnsQuery onmatch="exclude">
+        <!-- Exclude high-confidence Microsoft infrastructure only -->
+        <QueryName condition="end with">microsoft.com</QueryName>
+        <QueryName condition="end with">windowsupdate.com</QueryName>
+        <QueryName condition="end with">windows.com</QueryName>
+        <QueryName condition="end with">msftconnecttest.com</QueryName>
+        <QueryName condition="end with">msocsp.com</QueryName>
+        <!-- WHY narrow exclusions: Don't exclude *.com broadly.
+             C2 uses legitimately-looking domains like update-cdn.com -->
+      </DnsQuery>
+    </RuleGroup>
+
+    <!-- ========================================================= -->
+    <!-- EVENT ID 23 — FILE DELETE                               -->
+    <!-- MITRE: T1070.004 (Indicator Removal)                   -->
+    <!-- WHY: Attackers delete logs/tools during cleanup phase   -->
+    <!-- ========================================================= -->
+    <RuleGroup name="FileDelete" groupRelation="or">
+      <FileDelete onmatch="include">
+        <!-- Deleting Windows event logs = definitive anti-forensics -->
+        <TargetFilename condition="contains">\Windows\System32\winevt\Logs\</TargetFilename>
+        <!-- Deleting Sysmon/Wazuh logs -->
+        <TargetFilename condition="contains">\ossec-agent\logs\</TargetFilename>
+      </FileDelete>
+    </RuleGroup>
+
+  </EventFiltering>
+</Sysmon>

@@ -1,0 +1,57 @@
+title: LSASS Dump via comsvcs.dll MiniDump Export
+id: a3a8f66d-4e6e-45b2-a5b2-0d2f3f87c9ab
+status: stable
+description: >
+  Detects LSASS memory dump using the Windows-native comsvcs.dll MiniDump export.
+  This technique requires no external tools and is used by multiple threat actors
+  including FIN8, Lazarus Group, and various ransomware operators.
+author: SOC Detection Lab (adapted from Florian Roth / SigmaHQ)
+date: 2024/01/15
+modified: 2024/01/15
+references:
+  - https://attack.mitre.org/techniques/T1003/001/
+  - https://lolbas-project.github.io/lolbas/Libraries/Comsvcs/
+tags:
+  - attack.credential_access
+  - attack.t1003.001
+logsource:
+  category: process_access
+  product: windows
+detection:
+  selection_target:
+    TargetImage|endswith: '\lsass.exe'
+  selection_access:
+    GrantedAccess|contains:
+      - '0x1010'    # PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION
+      - '0x1410'    # Adds PROCESS_QUERY_INFORMATION
+      - '0x1fffff'  # Full access (process created with SeDebugPrivilege)
+  condition: selection_target and selection_access
+falsepositives:
+  - AV and EDR products performing scheduled memory scans
+  - Windows Error Reporting accessing LSASS during crash analysis
+level: high
+
+# ============================================================
+# CONVERSION NOTES FOR WAZUH:
+#
+# Run: sigma convert --target wazuh --pipeline sysmon this-file.yml
+#
+# WHY --pipeline sysmon:
+#   Maps Sigma field names to Wazuh Sysmon decoder field names:
+#   TargetImage     → win.eventdata.targetImage
+#   GrantedAccess   → win.eventdata.grantedAccess
+#   category=process_access → Sysmon Event ID 10
+#
+# EXPECTED WAZUH XML OUTPUT (review before deploying):
+# <rule id="XXXXX" level="12">
+#   <if_group>sysmon_event10</if_group>
+#   <field name="win.eventdata.targetImage" type="pcre2">(?i)\\lsass\.exe$</field>
+#   <field name="win.eventdata.grantedAccess" type="pcre2">0x1010|0x1410|0x1fffff</field>
+#   <description>[T1003.001] LSASS Dump via comsvcs.dll MiniDump</description>
+#   <mitre><id>T1003.001</id></mitre>
+# </rule>
+#
+# NOTE: This detection is ALSO covered by custom rule 100001 in
+# wazuh/rules/soc-lab-rules.xml with additional AV exclusions.
+# Deploy the Sigma-converted version separately or merge the logic.
+# ============================================================

@@ -1,0 +1,22 @@
+{
+  "_comment": "Filebeat ingest role — write-only access for Wazuh alert ingestion",
+  "_comment_why": "Filebeat only needs to write alerts. It must NEVER be able to read (data exposure) or delete (log destruction). Minimum privilege limits blast radius if Filebeat credentials are compromised.",
+  "cluster_permissions": [
+    "cluster_monitor",
+    "cluster_composite_ops",
+    "indices:admin/template/get",
+    "indices:admin/template/put"
+  ],
+  "index_permissions": [
+    {
+      "index_patterns": ["wazuh-alerts-4.x-*"],
+      "allowed_actions": [
+        "create_index",
+        "index",
+        "bulk",
+        "indices:admin/mapping/put"
+      ]
+    }
+  ],
+  "tenant_permissions": []
+}

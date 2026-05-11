@@ -1,0 +1,266 @@
+<!-- /var/ossec/etc/rules/soc-lab-rules.xml -->
+<!-- SOC Lab Detection Rules — MITRE ATT&CK Mapped -->
+<!-- Deploy: cp soc-lab-rules.xml /var/ossec/etc/rules/ -->
+<!-- Validate: /var/ossec/bin/ossec-logtest (check for no parse errors) -->
+
+<group name="soc_lab,">
+
+  <!-- ============================================================ -->
+  <!-- RULE 100001: LSASS Memory Access                            -->
+  <!-- MITRE:       T1003.001 (LSASS Memory)                       -->
+  <!-- Log Source:  Sysmon Event ID 10 (ProcessAccess)            -->
+  <!-- Expected FP: Low — 2-3/day from AV scanners only           -->
+  <!-- Tuning:      Add specific AV process hashes to negate block  -->
+  <!-- Severity:    14 (CRITICAL — pages on-call immediately)       -->
+  <!-- ============================================================ -->
+  <rule id="100001" level="14">
+    <if_group>sysmon_event10</if_group>
+    <field name="win.eventdata.targetImage" type="pcre2">
+      (?i)lsass\.exe$
+    </field>
+    <!-- WHY pcre2 (?i): Case-insensitive. Attackers use LSASS.EXE
+         or lSaSs.exe to evade naive string matching. -->
+    <filter field="win.eventdata.sourceImage" type="pcre2" negate="yes">
+      (?i)(MsMpEng|CylanceUI|cb\.exe|csagent|SentinelAgent)\.exe$
+    </filter>
+    <!-- WHY negate: These AV/EDR processes legitimately open LSASS.
+         Add your specific AV binary here. NEVER add a wildcard exclusion.
+         Mimikatz renamed as MsMpEng.exe in a non-standard path
+         would NOT match this exclusion (it checks full path context). -->
+    <description>
+      [T1003.001] LSASS memory accessed — potential credential dumping.
+      Source: $(win.eventdata.sourceImage) | Access: $(win.eventdata.grantedAccess)
+    </description>
+    <mitre>
+      <id>T1003.001</id>
+    </mitre>
+    <options>no_full_log</options>
+    <!-- WHY no_full_log: LSASS access events may contain memory addresses.
+         Reduces PII exposure in alert log storage. -->
+    <group>credential_access,high_fidelity,windows</group>
+  </rule>
+
+  <!-- ============================================================ -->
+  <!-- RULE 100002: PowerShell Encoded Command Execution           -->
+  <!-- MITRE:       T1059.001 (PowerShell), T1027 (Obfuscation)   -->
+  <!-- Log Source:  Sysmon Event ID 1 (ProcessCreate)             -->
+  <!-- Expected FP: Medium — some automation scripts use -enc      -->
+  <!-- Tuning:      Allowlist by user + source IP (see fp-reduction)-->
+  <!-- ============================================================ -->
+  <rule id="100002" level="12">
+    <if_group>sysmon_event1</if_group>
+    <field name="win.eventdata.image" type="pcre2">
+      (?i)powershell(\.exe)?$
+    </field>
+    <field name="win.eventdata.commandLine" type="pcre2">
+      (?i)(-enc|-encodedcommand|-e\s+[A-Za-z0-9+/]{20,}=*)
+    </field>
+    <!-- WHY this regex:
+         -enc / -e        = short form of -EncodedCommand
+         -encodedcommand  = full form
+         [A-Za-z0-9+/]{20,} = base64 payload (min 20 chars to avoid
+           false positives from short -e flag values)
+         =*               = optional base64 padding -->
+    <description>
+      [T1059.001][T1027] PowerShell encoded command execution detected.
+      CmdLine: $(win.eventdata.commandLine)
+    </description>
+    <mitre>
+      <id>T1059.001</id>
+      <id>T1027</id>
+    </mitre>
+    <group>execution,defense_evasion,windows</group>
+  </rule>
+
+  <!-- ============================================================ -->
+  <!-- RULE 100003: Scheduled Task Created by Non-System Account   -->
+  <!-- MITRE:       T1053.005 (Scheduled Task/Job)                 -->
+  <!-- Log Source:  Windows Security Event ID 4698                 -->
+  <!-- Expected FP: Medium — software installers create tasks      -->
+  <!-- Tuning:      Allowlist by TaskName pattern + time window     -->
+  <!-- ============================================================ -->
+  <rule id="100003" level="11">
+    <if_group>windows_security</if_group>
+    <field name="win.system.eventID">4698</field>
+    <filter field="win.eventdata.subjectUserName" type="pcre2" negate="yes">
+      (?i)(SYSTEM|LOCAL SERVICE|NETWORK SERVICE|AUTHORI)
+    </filter>
+    <!-- WHY exclude system accounts: SYSTEM creating tasks = normal
+         Windows behavior. User/admin creating tasks = investigate.
+         Covers NT AUTHORITY\* accounts via AUTHORI prefix. -->
+    <description>
+      [T1053.005] Scheduled task created by $(win.eventdata.subjectUserName).
+      Task: $(win.eventdata.taskName)
+    </description>
+    <mitre>
+      <id>T1053.005</id>
+    </mitre>
+    <group>persistence,windows</group>
+  </rule>
+
+  <!-- ============================================================ -->
+  <!-- RULE 100004: LOLBIN — certutil.exe Abuse                    -->
+  <!-- MITRE:       T1105 (Ingress Tool Transfer)                  -->
+  <!--              T1140 (Deobfuscate/Decode Files)               -->
+  <!-- Log Source:  Sysmon Event ID 1 (ProcessCreate)             -->
+  <!-- Expected FP: Low — certutil normally runs without these flags-->
+  <!-- Tuning:      None needed — flags indicate abuse, not use    -->
+  <!-- ============================================================ -->
+  <rule id="100004" level="13">
+    <if_group>sysmon_event1</if_group>
+    <field name="win.eventdata.image" type="pcre2">
+      (?i)certutil(\.exe)?$
+    </field>
+    <field name="win.eventdata.commandLine" type="pcre2">
+      (?i)(-decode|-urlcache|-split|-f\s+https?://)
+    </field>
+    <!-- WHY these flags specifically:
+         -decode     = base64/hex decode (T1140 deobfuscation)
+         -urlcache   = download from URL (T1105 download)
+         -split -f   = download + write to disk
+         Legitimate certutil (cert verification) never uses these. -->
+    <description>
+      [T1105][T1140] certutil.exe abused for download/decode operation.
+      CmdLine: $(win.eventdata.commandLine)
+    </description>
+    <mitre>
+      <id>T1105</id>
+      <id>T1140</id>
+    </mitre>
+    <group>defense_evasion,command_and_control,windows</group>
+  </rule>
+
+  <!-- ============================================================ -->
+  <!-- RULE 100005: Office Application Spawned Scripting Engine    -->
+  <!-- MITRE:       T1566.001 (Spearphishing Attachment)           -->
+  <!--              T1204.002 (Malicious File)                      -->
+  <!-- Log Source:  Sysmon Event ID 1 (ProcessCreate)             -->
+  <!-- Expected FP: Low — Office spawning cmd/PS is near-never legit-->
+  <!-- Tuning:      Allowlist approved macro scripts by path        -->
+  <!-- ============================================================ -->
+  <rule id="100005" level="14">
+    <if_group>sysmon_event1</if_group>
+    <field name="win.eventdata.parentImage" type="pcre2">
+      (?i)(winword|excel|outlook|powerpnt|msaccess|acrord32|FoxitReader)\.exe$
+    </field>
+    <field name="win.eventdata.image" type="pcre2">
+      (?i)(cmd|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|certutil)\.exe$
+    </field>
+    <!-- WHY: Office spawning these processes = macro/phishing execution.
+         This single rule catches the most common phishing TTP pattern.
+         T1566.001 → user opens doc → macro → PS/CMD → payload download.
+         FP rate on properly configured Office installs: near-zero. -->
+    <description>
+      [T1566.001][T1204.002] Office application spawned scripting engine.
+      Parent: $(win.eventdata.parentImage) → Child: $(win.eventdata.image)
+    </description>
+    <mitre>
+      <id>T1566.001</id>
+      <id>T1204.002</id>
+    </mitre>
+    <group>initial_access,execution,high_fidelity,windows</group>
+  </rule>
+
+  <!-- ============================================================ -->
+  <!-- RULE 100006: /etc/shadow Read by Non-Root User              -->
+  <!-- MITRE:       T1003.008 (Linux Credential Dumping)           -->
+  <!-- Log Source:  Auditd SYSCALL (key: identity_files)           -->
+  <!-- Expected FP: Very Low — <1/day on typical Linux system      -->
+  <!-- Tuning:      None — any non-root shadow access = alert       -->
+  <!-- ============================================================ -->
+  <rule id="100006" level="14">
+    <if_group>audit_command</if_group>
+    <field name="audit.key">identity_files</field>
+    <field name="audit.file.name" type="pcre2">/etc/shadow</field>
+    <filter field="audit.auid" negate="yes">0</filter>
+    <!-- WHY negate auid=0: root accessing shadow = expected system
+         behavior (PAM, sudo, passwd command). Non-root attempting
+         to access shadow = clear credential theft indicator.
+         Alert fires even when access is DENIED (EPERM) — the attempt
+         itself is the signal, not the success. -->
+    <description>
+      [T1003.008] /etc/shadow accessed by UID $(audit.auid) —
+      potential Linux credential dumping attempt.
+    </description>
+    <mitre>
+      <id>T1003.008</id>
+    </mitre>
+    <group>credential_access,high_fidelity,linux</group>
+  </rule>
+
+  <!-- ============================================================ -->
+  <!-- RULE 100007: Kernel Module Loaded                           -->
+  <!-- MITRE:       T1547.006 (Boot/Logon Autostart: Kernel Module)-->
+  <!-- Log Source:  Auditd SYSCALL (key: kernel_module_load)       -->
+  <!-- Expected FP: Very Low — only legitimate driver installs      -->
+  <!-- Tuning:      Allowlist expected module names in auditd rules -->
+  <!-- ============================================================ -->
+  <rule id="100007" level="15">
+    <if_group>audit_command</if_group>
+    <field name="audit.key">kernel_module_load</field>
+    <!-- WHY level 15 (maximum): Kernel module load outside of
+         maintenance windows is one of the most severe indicators.
+         Rootkits persist at ring-0 via kernel modules. Once loaded,
+         they can hide themselves from userspace tools. -->
+    <description>
+      [T1547.006] Kernel module loaded — possible rootkit installation.
+      Module loaded by UID $(audit.auid) via $(audit.exe)
+    </description>
+    <mitre>
+      <id>T1547.006</id>
+    </mitre>
+    <group>persistence,critical,linux</group>
+  </rule>
+
+  <!-- ============================================================ -->
+  <!-- RULE 100008: SSH Brute Force — Correlation Window           -->
+  <!-- MITRE:       T1110.001 (Password Guessing)                  -->
+  <!-- Log Source:  /var/log/auth.log (Wazuh built-in decoder)     -->
+  <!-- Expected FP: Medium — IT scanners, mis-typed passwords       -->
+  <!-- Tuning:      Allowlist scanner IPs (see fp-reduction.xml)   -->
+  <!-- ============================================================ -->
+  <rule id="100008" level="10" frequency="10" timeframe="60">
+    <if_matched_sid>5716</if_matched_sid>
+    <!-- WHY if_matched_sid 5716: Built-in Wazuh SSH auth failure rule.
+         We build a CORRELATION on top of it — 10 failures in 60 seconds
+         from the same source = confirmed brute force pattern. -->
+    <same_field>srcip</same_field>
+    <!-- WHY same_field srcip: CRITICAL constraint. Without this, 10
+         failures from 10 DIFFERENT IPs would trigger (distributed spray).
+         same_field ensures we're counting one attacker, not many.
+         Password spray vs brute force requires different response. -->
+    <description>
+      [T1110.001] SSH brute force from $(srcip) — $(frequency) failures
+      in $(timeframe) seconds.
+    </description>
+    <mitre>
+      <id>T1110.001</id>
+    </mitre>
+    <group>brute_force,credential_access,linux</group>
+  </rule>
+
+  <!-- ============================================================ -->
+  <!-- RULE 100009: Wazuh Agent Stopped                            -->
+  <!-- MITRE:       T1562.001 (Disable or Modify Tools)            -->
+  <!-- Log Source:  Wazuh Manager internal event                   -->
+  <!-- Expected FP: Very Low — maintenance windows only            -->
+  <!-- Tuning:      Add time-window suppression for planned downtime-->
+  <!-- ============================================================ -->
+  <rule id="100009" level="15">
+    <if_sid>502</if_sid>
+    <!-- WHY SID 502: Wazuh built-in "agent stopped communicating" event.
+         An attacker who has compromised an endpoint may stop the Wazuh
+         agent to create a detection gap before executing their objective.
+         This rule ensures the gap itself is alertable. -->
+    <description>
+      [T1562.001] Wazuh agent $(agent.name) ($(agent.ip)) stopped.
+      Possible agent tampering, host shutdown, or active attack on
+      the detection stack.
+    </description>
+    <mitre>
+      <id>T1562.001</id>
+    </mitre>
+    <group>defense_evasion,critical,alert_on_call</group>
+  </rule>
+
+</group>

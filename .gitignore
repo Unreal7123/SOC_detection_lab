@@ -1,0 +1,66 @@
+# ============================================================
+# .gitignore — Wazuh Detection Lab
+# NEVER commit private keys, certs, or credentials
+# ============================================================
+
+# PKI / TLS — NEVER commit private keys
+pki/*.key
+pki/*.pem
+pki/*.csr
+pki/*.srl
+pki/*.cert
+pki/*.p12
+wazuh/manager/certs/
+opensearch/certs/
+filebeat/certs/
+
+# Credential files
+*.password
+*.secret
+.env
+.env.*
+credentials.yml
+credentials.json
+
+# Wazuh runtime files
+wazuh/manager/client.keys
+wazuh/manager/ossec.log
+*.log
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+*.egg-info/
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Test artifacts (should be cleaned up post-simulation)
+atomic-red-team/payloads/
+*.dmp
+lsass.dmp
+payload.txt
+dummy_module.ko
+dummy_module.o
+dummy_module.mod*
+dummy_module.cmd
+
+# OpenSearch snapshots (large binary data)
+opensearch/snapshots/
+
+# Local override configs (machine-specific IPs etc.)
+*.local.yml
+*.local.conf
+*.local.xml

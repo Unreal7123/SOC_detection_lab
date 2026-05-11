@@ -1,0 +1,128 @@
+{
+  "index_patterns": ["wazuh-alerts-4.x-*"],
+  "_comment": "WHY custom template: OpenSearch dynamic mapping guesses types wrong. Explicit mappings ensure MITRE fields are aggregatable and IP fields support CIDR queries.",
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 0,
+      "plugins.index_state_management.policy_id": "wazuh-alerts-policy",
+      "index.refresh_interval": "5s",
+      "_comment_refresh": "WHY 5s: Balance between search latency and indexing throughput. Default 1s is too aggressive for lab hardware."
+    },
+    "mappings": {
+      "properties": {
+        "rule.mitre.id": {
+          "type": "keyword",
+          "_comment": "WHY keyword: Exact match + aggregatable. T1059.001 exact match, not analyzed text."
+        },
+        "rule.mitre.tactic": {
+          "type": "keyword"
+        },
+        "rule.mitre.technique": {
+          "type": "keyword"
+        },
+        "rule.level": {
+          "type": "integer",
+          "_comment": "WHY integer: Enables range queries (rule.level >= 12) without mapping as text."
+        },
+        "rule.id": {
+          "type": "keyword"
+        },
+        "rule.description": {
+          "type": "text",
+          "fields": {
+            "keyword": {
+              "type": "keyword",
+              "ignore_above": 512
+            }
+          }
+        },
+        "rule.groups": {
+          "type": "keyword"
+        },
+        "agent.name": {
+          "type": "keyword"
+        },
+        "agent.id": {
+          "type": "keyword"
+        },
+        "agent.ip": {
+          "type": "ip",
+          "_comment": "WHY ip type: CIDR range queries work (e.g., 10.0.0.0/24 finds all lab agents)."
+        },
+        "srcip": {
+          "type": "ip"
+        },
+        "dstip": {
+          "type": "ip"
+        },
+        "timestamp": {
+          "type": "date",
+          "format": "strict_date_optional_time||epoch_millis"
+        },
+        "full_log": {
+          "type": "text",
+          "index": false,
+          "_comment": "WHY index:false: full_log is stored but not searchable. Saves ~40% disk vs indexed text. Use structured decoded fields for searching."
+        },
+        "data.win.eventdata.commandLine": {
+          "type": "text",
+          "fields": {
+            "keyword": {
+              "type": "keyword",
+              "ignore_above": 2048
+            }
+          }
+        },
+        "data.win.eventdata.image": {
+          "type": "keyword"
+        },
+        "data.win.eventdata.parentImage": {
+          "type": "keyword"
+        },
+        "data.win.eventdata.targetImage": {
+          "type": "keyword"
+        },
+        "data.win.eventdata.sourceImage": {
+          "type": "keyword"
+        },
+        "data.win.eventdata.grantedAccess": {
+          "type": "keyword"
+        },
+        "data.win.eventdata.destinationIp": {
+          "type": "ip"
+        },
+        "data.win.eventdata.destinationPort": {
+          "type": "integer"
+        },
+        "data.win.eventdata.queryName": {
+          "type": "keyword"
+        },
+        "data.audit.key": {
+          "type": "keyword"
+        },
+        "data.audit.auid": {
+          "type": "keyword"
+        },
+        "data.audit.exe": {
+          "type": "keyword"
+        },
+        "data.audit.command": {
+          "type": "keyword"
+        },
+        "syscheck.path": {
+          "type": "keyword"
+        },
+        "syscheck.event": {
+          "type": "keyword"
+        },
+        "syscheck.sha256_after": {
+          "type": "keyword"
+        },
+        "syscheck.sha256_before": {
+          "type": "keyword"
+        }
+      }
+    }
+  }
+}

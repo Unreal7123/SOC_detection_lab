@@ -1,0 +1,102 @@
+<!-- /var/ossec/etc/rules/fp-reduction.xml -->
+<!-- False Positive Suppression Rules -->
+<!-- Load AFTER soc-lab-rules.xml (higher rule ID range = evaluated last) -->
+
+<group name="fp_reduction,">
+
+  <!-- ============================================================ -->
+  <!-- FP 200001: Legitimate Admin PS Encoded Commands             -->
+  <!-- Suppresses: Rule 100002 (T1059.001)                         -->
+  <!-- Scope: Specific service accounts from management IP only    -->
+  <!-- ============================================================ -->
+  <rule id="200001" level="0">
+    <!-- Level 0 = suppress entirely. Overrides parent rule match. -->
+    <if_sid>100002</if_sid>
+    <user>svc-ansible|svc-deploy|svc-backup</user>
+    <!-- WHY named accounts: Never suppress "all admins".
+         Enumerate specific automation service accounts only.
+         If an attacker compromises svc-ansible, we still want
+         alerts from non-management source IPs. -->
+    <srcip>10.0.0.1</srcip>
+    <!-- WHY srcip constraint: Same user from attacker IP still alerts.
+         Suppression is valid only from the management workstation. -->
+    <description>FP Suppression: Approved automation service account PS usage</description>
+  </rule>
+
+  <!-- ============================================================ -->
+  <!-- FP 200002: Vulnerability Scanner SSH Probing                -->
+  <!-- Suppresses: Rule 100008 (T1110.001 SSH Brute Force)         -->
+  <!-- Scope: Known scanner IP only                                 -->
+  <!-- ============================================================ -->
+  <rule id="200002" level="0">
+    <if_sid>100008</if_sid>
+    <srcip>10.0.0.1</srcip>
+    <!-- WHY: Nessus/OpenVAS from the management host performs
+         credential tests that generate SSH auth failures.
+         Suppress the management IP, not the rule threshold.
+         ANY other IP hitting the threshold still pages the SOC. -->
+    <description>FP Suppression: Vulnerability scanner SSH authentication probing</description>
+  </rule>
+
+  <!-- ============================================================ -->
+  <!-- FP 200003: Maintenance Window Scheduled Task Creation        -->
+  <!-- Suppresses: Rule 100003 (T1053.005)                         -->
+  <!-- Scope: SYSTEM account during 00:00-04:00 UTC only           -->
+  <!-- ============================================================ -->
+  <rule id="200003" level="0">
+    <if_sid>100003</if_sid>
+    <time>00:00 - 04:00</time>
+    <!-- WHY time-based: Software update tasks created at 2AM by SYSTEM
+         are expected during patch windows. The rule still fires for
+         any task created outside this window or by non-SYSTEM users. -->
+    <user>SYSTEM</user>
+    <!-- WHY SYSTEM only: If an attacker account creates a task at 2AM,
+         it still alerts. Suppression is scoped to SYSTEM + time window
+         together — both conditions must match. -->
+    <description>FP Suppression: Maintenance window SYSTEM-created scheduled tasks (00-04 UTC)</description>
+  </rule>
+
+  <!-- ============================================================ -->
+  <!-- FP 200004: Approved Office Macro Automation Scripts         -->
+  <!-- Suppresses: Rule 100005 (T1566.001 Office spawn)            -->
+  <!-- Scope: Word → PS running scripts from approved directory     -->
+  <!-- ============================================================ -->
+  <rule id="200004" level="0">
+    <if_sid>100005</if_sid>
+    <field name="win.eventdata.parentImage" type="pcre2">
+      (?i)winword\.exe$
+    </field>
+    <field name="win.eventdata.image" type="pcre2">
+      (?i)powershell\.exe$
+    </field>
+    <field name="win.eventdata.commandLine" type="pcre2">
+      (?i)-file\s+[A-Za-z]:\\scripts\\approved\\
+    </field>
+    <!-- WHY path allowlist: The approved DIRECTORY is the key control,
+         not just the process chain. Word → PS → C:\scripts\approved\
+         is known-good workflow automation. Word → PS → any other path
+         is still a high-severity alert (rule 100005 fires normally).
+         Broad exclusions like "Word can always spawn PS" create a
+         bypass for T1566.001 attacks. -->
+    <description>FP Suppression: Approved Office macro automation via sanctioned script path</description>
+  </rule>
+
+  <!-- ============================================================ -->
+  <!-- FP 200005: AV Real-Time Protection LSASS Scans              -->
+  <!-- Suppresses: Rule 100001 (T1003.001 LSASS access)            -->
+  <!-- Scope: MsMpEng.exe only                                      -->
+  <!-- NOTE: Already excluded in rule 100001 via negate filter.    -->
+  <!--       This rule provides belt-and-suspenders coverage and    -->
+  <!--       documents the intended exclusion for audit purposes.   -->
+  <!-- ============================================================ -->
+  <rule id="200005" level="0">
+    <if_sid>100001</if_sid>
+    <field name="win.eventdata.sourceImage" type="pcre2">
+      (?i)\\Windows\\.*\\MsMpEng\.exe$
+    </field>
+    <!-- WHY full path regex: MsMpEng.exe must be in a Windows system
+         path. "MsMpEng.exe" in C:\Temp\ is still an alert. -->
+    <description>FP Suppression: Windows Defender LSASS scan (MsMpEng from system path)</description>
+  </rule>
+
+</group>
