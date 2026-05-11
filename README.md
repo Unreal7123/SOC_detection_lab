@@ -35,7 +35,7 @@ This lab provides a **fully deployable, production-hardened** Security Operation
 - **Tuned** with false positive reduction logic
 - **Documented** for SOC job interview preparation
 
-### What You'll Build
+### What You'll Builde
 
 | Component | Purpose |
 |-----------|---------|
